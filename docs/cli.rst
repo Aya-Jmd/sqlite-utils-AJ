@@ -948,6 +948,141 @@ This will show the schema for every table and index in the database. To view the
 .. note::
     In Python: :ref:`table.schema <python_api_introspection_schema>` or :ref:`db.schema <python_api_schema>`  CLI reference: :ref:`sqlite-utils schema <cli_ref_schema>`
 
+.. _cli_diff:
+
+Comparing tables
+================
+
+The ``sqlite-utils diff`` command compares two tables. The tables can be in the same database or in different databases:
+
+.. code-block:: bash
+
+    sqlite-utils diff old.db dogs new.db dogs
+
+Rows are matched on the primary key of the left table, and compared on the columns that have the same name and type in both tables. Columns that exist in only one table, or whose type differs, are not used when comparing rows.
+
+Each kind of change is printed in its own section, in this order:
+
+- ``+ ADDED (only in right)`` - rows that exist only in the right table.
+- ``- REMOVED (only in left)`` - rows that exist only in the left table.
+- ``~ UPDATED`` - rows that exist in both tables but have different values in a shared column. Only the primary key and the changed columns are shown, with the new values.
+
+Given a left table ``dogs`` with rows ``1 Cleo 5``, ``2 Pancakes 4`` and ``3 Pepper 2``, and a right table ``dogs`` with rows ``1 Cleo 6``, ``3 Pepper 2`` and ``4 Biscuit 1``, the output is:
+
+.. code-block:: output
+
+    =======
+    + ADDED (only in right)
+    id | name | age
+    4, Biscuit, 1
+
+    =======
+    - REMOVED (only in left)
+    id | name | age
+    2, Pancakes, 4
+
+    =======
+    ~ UPDATED (in both tables, values differ; new values shown)
+    id | age
+    1, 6
+
+Only the relevant columns of each record are shown by default:
+
+- For added and removed rows: the primary key columns and the columns that are not null.
+- For updated rows: the primary key columns and the columns that changed.
+
+Use ``--all-columns`` to show every column of every record, with null values shown as ``NULL``. This is useful when you want the full record rather than the summary.
+
+Add ``--schema`` to print the schema of both tables at the start of the output:
+
+.. code-block:: bash
+
+    sqlite-utils diff old.db dogs new.db dogs --schema
+
+.. code-block:: output
+
+    SCHEMAS :
+    table left name : dogs
+    id (INTEGER), name (TEXT), age (INTEGER), colour (TEXT), vet (TEXT)
+
+    table right name : dogs
+    id (INTEGER), name (TEXT), age (INTEGER)
+
+    =======
+    ...
+
+Output formats
+--------------
+
+The :ref:`output options <cli_query_json>` used by other commands also work with ``diff``. Without them, each change type is printed as a labelled section, as shown above. With any of them, each change type is printed as its own result in the chosen format, and every row has a ``change`` column (``added``, ``removed`` or ``updated``) so the kind of change is still visible.
+
+``--nl`` outputs newline-delimited JSON:
+
+.. code-block:: bash
+
+    sqlite-utils diff old.db dogs new.db dogs --nl
+
+.. code-block:: output
+
+    []
+    {"change": "removed", "id": 2, "name": "Pancakes", "age": 4}
+    {"change": "updated", "id": 1, "age": 6}
+
+``--arrays`` outputs each row as an array:
+
+.. code-block:: bash
+
+    sqlite-utils diff old.db dogs new.db dogs --arrays
+
+.. code-block:: output
+
+    []
+    [["removed", 2, "Pancakes", 4]]
+    [["updated", 1, 6]]
+
+``--csv`` and ``--tsv`` output CSV or TSV, with a header line for each change type. Add ``--no-headers`` to leave the headers out:
+
+.. code-block:: bash
+
+    sqlite-utils diff old.db dogs new.db dogs --csv
+
+.. code-block:: output
+
+    change,id,name,age
+    change,id,name,age
+    removed,2,Pancakes,4
+    change,id,age
+    updated,1,6
+
+``-t`` or ``--table`` outputs a formatted table, and ``--fmt`` chooses the table style:
+
+.. code-block:: bash
+
+    sqlite-utils diff old.db dogs new.db dogs -t
+
+.. code-block:: output
+
+    change      id  name        age
+    --------  ----  --------  -----
+    removed      2  Pancakes      4
+
+``--json-cols`` outputs values that contain JSON as JSON rather than as escaped strings, and ``--ascii`` escapes non-ASCII characters in JSON output:
+
+.. code-block:: bash
+
+    sqlite-utils diff old.db cats new.db cats --json-cols
+    sqlite-utils diff old.db cats new.db cats --ascii
+
+.. code-block:: output
+
+    [{"change": "updated", "id": 1, "name": "Zoë", "tags": ["a", "z"]}]
+    [{"change": "updated", "id": 1, "name": "Zo\u00eb", "tags": "[\"a\", \"z\"]"}]
+
+Both tables must exist, and the left table must have a primary key, because rows cannot be matched without one. If the right table does not have the primary key columns of the left table with the same type, the command reports an error.
+
+.. note::
+    CLI reference: :ref:`sqlite-utils diff <cli_ref_diff>`
+
 .. _cli_analyze_tables:
 
 Analyzing tables

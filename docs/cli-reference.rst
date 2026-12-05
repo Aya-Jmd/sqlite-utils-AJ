@@ -1490,6 +1490,61 @@ See :ref:`cli_drop_table`.
       -h, --help             Show this message and exit.
 
 
+.. _cli_ref_diff:
+
+diff
+====
+
+::
+
+    Usage: sqlite-utils diff [OPTIONS] LEFT_PATH LEFT_TABLE RIGHT_PATH RIGHT_TABLE
+
+      Compare two tables, which may live in different databases.
+
+      Rows are matched on the left table's primary key and compared on the columns
+      that have the same name and type in both tables. Each kind of change is
+      printed in its own section: rows only in the right table (added), rows only in
+      the left table (removed), and rows in both tables whose values differ
+      (updated).
+
+      By default only the relevant columns of each record are shown: primary key
+      columns, non-null columns for added and removed rows, and changed columns for
+      updated rows. Use --all-columns to show every column.
+
+      The output options (--csv, --tsv, --table, --fmt, --nl, --arrays, --json-cols,
+      --ascii, --no-headers) choose the format of each change type. Without them the
+      changes are printed as labelled sections.
+
+      Example:
+
+          sqlite-utils diff old.db dogs new.db dogs --schema
+
+    Options:
+      --schema               Output the schema of both tables at the start
+      --all-columns          Show every column of each record, not only the relevant
+                             ones
+      --nl                   Output newline-delimited JSON
+      --arrays               Output rows as arrays instead of objects
+      --csv                  Output CSV
+      --tsv                  Output TSV
+      --no-headers           Omit headers from CSV/TSV and table/--fmt output
+      -t, --table            Output as a formatted table
+      --fmt TEXT             Table format - one of asciidoc, colon_grid,
+                             double_grid, double_outline, fancy_grid, fancy_outline,
+                             github, grid, heavy_grid, heavy_outline, html, jira,
+                             latex, latex_booktabs, latex_longtable, latex_raw,
+                             mediawiki, mixed_grid, mixed_outline, moinmoin, orgtbl,
+                             outline, pipe, plain, presto, pretty, psql,
+                             rounded_grid, rounded_outline, rst, simple,
+                             simple_grid, simple_outline, textile, tsv, unsafehtml,
+                             youtrack
+      --json-cols            Detect JSON cols and output them as JSON, not escaped
+                             strings
+      --ascii                Escape non-ASCII characters in JSON output as \uXXXX
+      --load-extension TEXT  Path to SQLite extension, with optional :entrypoint
+      -h, --help             Show this message and exit.
+
+
 .. _cli_ref_create_view:
 
 create-view

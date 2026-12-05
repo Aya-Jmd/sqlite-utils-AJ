@@ -1888,6 +1888,262 @@ def drop_table(path, table, ignore, load_extension):
         raise click.ClickException(f'Table "{table}" does not exist')
 
 
+def _column_domain(column):
+    return column.type.strip().upper()
+
+
+def _common_columns(left, right):
+    "Names of left columns that also exist in right with the same type, in left order"
+    right_domains = {column.name: _column_domain(column) for column in right.columns}
+    return [
+        column.name
+        for column in left.columns
+        if right_domains.get(column.name) == _column_domain(column)
+    ]
+
+
+def _diff_records(left, right, key, common):
+    """
+    Match rows on the key columns and compare them on the common columns.
+    Returns (removed, added, updated): rows only in left, rows only in right,
+    and (row, changed_columns) pairs for rows in both whose values differ.
+    """
+
+    def index(table):
+        return {tuple(row[column] for column in key): row for row in table.rows}
+
+    left_rows, right_rows = index(left), index(right)
+    removed = [row for pk, row in left_rows.items() if pk not in right_rows]
+    added = [row for pk, row in right_rows.items() if pk not in left_rows]
+    updated = []
+    for pk, old in left_rows.items():
+        new = right_rows.get(pk)
+        if new is None:
+            continue
+        changed = [column for column in common if old[column] != new[column]]
+        if changed:
+            updated.append((new, changed))
+    return removed, added, updated
+
+
+def _format_columns(table):
+    return ", ".join(
+        f"{column.name} ({column.type})" if column.type else column.name
+        for column in table.columns
+    )
+
+
+def _cell(value):
+    return "NULL" if value is None else str(value)
+
+
+def _echo_record(names, values, color=None, changed=()):
+    """
+    Print one record as a header line and a value line. color paints the whole
+    record; changed lists the column names to paint green (used for updates).
+    """
+
+    def paint(text, name):
+        if color:
+            return click.style(text, fg=color)
+        if name in changed:
+            return click.style(text, fg="green")
+        return text
+
+    click.echo(" | ".join(paint(name, name) for name in names))
+    click.echo(
+        ", ".join(paint(_cell(value), name) for name, value in zip(names, values))
+    )
+    click.echo("")
+
+
+def _echo_section(title, records):
+    "records: list of (names, values, color, changed) tuples"
+    click.echo("=======")
+    click.echo(title)
+    if not records:
+        click.echo("(none)")
+        click.echo("")
+    for names, values, color, changed in records:
+        _echo_record(names, values, color, changed)
+
+
+@cli.command(name="diff")
+@click.argument(
+    "left_path",
+    type=click.Path(file_okay=True, dir_okay=False, allow_dash=False),
+    required=True,
+)
+@click.argument("left_table")
+@click.argument(
+    "right_path",
+    type=click.Path(file_okay=True, dir_okay=False, allow_dash=False),
+    required=True,
+)
+@click.argument("right_table")
+@click.option(
+    "--schema",
+    "show_schema",
+    is_flag=True,
+    help="Output the schema of both tables at the start",
+)
+@click.option(
+    "--all-columns",
+    is_flag=True,
+    help="Show every column of each record, not only the relevant ones",
+)
+@output_options
+@load_extension_option
+def diff(
+    left_path,
+    left_table,
+    right_path,
+    right_table,
+    show_schema,
+    all_columns,
+    nl,
+    arrays,
+    csv,
+    tsv,
+    no_headers,
+    table,
+    fmt,
+    json_cols,
+    ascii_,
+    load_extension,
+):
+    """
+    Compare two tables, which may live in different databases.
+
+    Rows are matched on the left table's primary key and compared on the
+    columns that have the same name and type in both tables. Each kind of
+    change is printed in its own section: rows only in the right table
+    (added), rows only in the left table (removed), and rows in both tables
+    whose values differ (updated).
+
+    By default only the relevant columns of each record are shown: primary
+    key columns, non-null columns for added and removed rows, and changed
+    columns for updated rows. Use --all-columns to show every column.
+
+    The output options (--csv, --tsv, --table, --fmt, --nl, --arrays,
+    --json-cols, --ascii, --no-headers) choose the format of each change type.
+    Without them the changes are printed as labelled sections.
+
+    Example:
+
+    \b
+        sqlite-utils diff old.db dogs new.db dogs --schema
+    """
+    left_db = sqlite_utils.Database(left_path)
+    right_db = sqlite_utils.Database(right_path)
+    for db in (left_db, right_db):
+        _register_db_for_cleanup(db)
+        _load_extensions(db, load_extension)
+    left = left_db[left_table]
+    right = right_db[right_table]
+    if not left.exists():
+        raise click.ClickException(
+            f'Table "{left_table}" does not exist in {left_path}'
+        )
+    if not right.exists():
+        raise click.ClickException(
+            f'Table "{right_table}" does not exist in {right_path}'
+        )
+    if left.use_rowid:
+        raise click.ClickException(
+            f'Table "{left_table}" has no primary key, so its rows cannot be matched'
+        )
+    common = _common_columns(left, right)
+    pks = left.pks
+    missing = [column for column in pks if column not in common]
+    if missing:
+        raise click.ClickException(
+            f'Primary key column(s) {", ".join(missing)} of "{left_table}" '
+            f'are not in "{right_table}" with the same type'
+        )
+
+    if show_schema:
+        click.echo("SCHEMAS :")
+        click.echo(f"table left name : {left.name}")
+        click.echo(_format_columns(left))
+        click.echo("")
+        click.echo(f"table right name : {right.name}")
+        click.echo(_format_columns(right))
+        click.echo("")
+
+    left_names = [column.name for column in left.columns]
+    right_names = [column.name for column in right.columns]
+    removed, added, updated = _diff_records(left, right, pks, common)
+
+    added_records = []
+    for row in added:
+        names = [
+            name
+            for name in right_names
+            if all_columns or name in pks or row[name] is not None
+        ]
+        added_records.append((names, [row[name] for name in names], "green", ()))
+
+    removed_records = []
+    for row in removed:
+        names = [
+            name
+            for name in left_names
+            if all_columns or name in pks or row[name] is not None
+        ]
+        removed_records.append((names, [row[name] for name in names], "red", ()))
+
+    updated_records = []
+    for row, changed in updated:
+        names = [
+            name
+            for name in right_names
+            if all_columns or name in pks or name in changed
+        ]
+        updated_records.append(
+            (names, [row[name] for name in names], None, tuple(changed))
+        )
+
+    # Any output option switches from the sectioned text layout to a result
+    # set per change type, rendered in the requested format. Each row gets a
+    # "change" column so the type of change is still visible.
+    structured = any([nl, arrays, csv, tsv, table, fmt, json_cols, ascii_])
+    sections = [
+        ("added", added_records, right_names, "+ ADDED (only in right)"),
+        ("removed", removed_records, left_names, "- REMOVED (only in left)"),
+        (
+            "updated",
+            updated_records,
+            right_names,
+            "~ UPDATED (in both tables, values differ; new values shown)",
+        ),
+    ]
+    for change, records, all_names, title in sections:
+        if not structured:
+            _echo_section(title, records)
+            continue
+        shown = [dict(zip(names, values)) for names, values, _, _ in records]
+        columns = (
+            [name for name in all_names if any(name in row for row in shown)]
+            if shown
+            else all_names
+        )
+        rows = [[change, *[row.get(name) for name in columns]] for row in shown]
+        _render_result(
+            ["change", *columns],
+            rows,
+            nl,
+            arrays,
+            csv,
+            tsv,
+            no_headers,
+            table,
+            fmt,
+            json_cols,
+            ascii_,
+        )
+
+
 @cli.command(name="create-view")
 @click.argument(
     "path",
@@ -2305,23 +2561,43 @@ def _execute_query(
                     sys.stdout.buffer.write(data + b"\n")
                 else:
                     sys.stdout.write(str(data) + "\n")
-        elif fmt or table:
-            print(
-                tabulate.tabulate(
-                    list(cursor),
-                    headers=() if no_headers else headers,
-                    tablefmt=fmt or "simple",
-                )
-            )
-        elif csv or tsv:
-            writer = csv_std.writer(sys.stdout, dialect="excel-tab" if tsv else "excel")
-            if not no_headers:
-                writer.writerow(headers)
-            for row in cursor:
-                writer.writerow(row)
         else:
-            for line in output_rows(cursor, headers, nl, arrays, json_cols, ascii_):
-                click.echo(line)
+            _render_result(
+                headers,
+                cursor,
+                nl,
+                arrays,
+                csv,
+                tsv,
+                no_headers,
+                table,
+                fmt,
+                json_cols,
+                ascii_,
+            )
+
+
+def _render_result(
+    headers, rows, nl, arrays, csv, tsv, no_headers, table, fmt, json_cols, ascii_
+):
+    "Output rows as a table, CSV/TSV or JSON, depending on the output options"
+    if fmt or table:
+        print(
+            tabulate.tabulate(
+                list(rows),
+                headers=() if no_headers else headers,
+                tablefmt=fmt or "simple",
+            )
+        )
+    elif csv or tsv:
+        writer = csv_std.writer(sys.stdout, dialect="excel-tab" if tsv else "excel")
+        if not no_headers:
+            writer.writerow(headers)
+        for row in rows:
+            writer.writerow(row)
+    else:
+        for line in output_rows(rows, headers, nl, arrays, json_cols, ascii_):
+            click.echo(line)
 
 
 @cli.command()
